@@ -1,9 +1,12 @@
 # Kai's fork only (never part of an upstream PR). Every day: if Suwayomi released a new Tsumiru, or the
 # reader-link and Living Ink patches changed, build the latest official release + the patches from `deep-links` as a
-# Linux AppImage and publish it as a release here (`<upstream tag>-kai-<patch sha>`, marked latest).
-# `tsumiru-update` on Kai's PCs installs it. If the patches no longer apply, this fails (GitHub emails
-# the owner); once upstream has the feature itself, it says so and stops: switch to the official build.
-name: Kai Linux AppImage
+# Linux AppImage and an Android APK and publish both as a release here (`<upstream tag>-kai-<patch sha>`, marked latest).
+# `tsumiru-update` on Kai's PCs installs the AppImage; the phone installs the APK by hand (it is signed with the
+# fork's own key from the ANDROID_KEYSTORE_* secrets, so each new APK installs over the last one; app id
+# io.github.aaronbamblett.tsumiru.kai, so it sits next to an official Tsumiru). If the patches no longer apply,
+# this fails (GitHub emails the owner); once upstream has the feature itself, it says so and stops: switch to the
+# official build.
+name: Kai Linux AppImage + Android APK
 
 on:
   schedule:
@@ -23,6 +26,7 @@ permissions:
 jobs:
   appimage:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
         with:
@@ -111,6 +115,41 @@ jobs:
           chmod -R a+rX squashfs-root && chmod a+rx squashfs-root/AppRun
           mkdir -p out
           appimagetool squashfs-root "out/tsumiru-${{ steps.plan.outputs.tag }}-linux-x86_64.AppImage"
+          rm -rf squashfs-root fastforge-input.AppImage
+      - name: Set up Java (Android)
+        if: steps.plan.outputs.skip != 'true'
+        uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          # as upstream's release build: AGP 9 lint needs Java 21
+          java-version: "21"
+      - name: Build the Android APK (signed with the fork's key)
+        if: steps.plan.outputs.skip != 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          # the fork key's certificate (public): an APK signed with anything else would not install over the last one
+          CERT_SHA256: 442f270e1f0acc51fd7173f293e952ca1a44bf56a17694b5b454c9b043c2af73
+        run: |
+          [ -n "$KEYSTORE_BASE64" ] || { echo "::error::ANDROID_KEYSTORE_* secrets are missing"; exit 1; }
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > android/app/kai-keystore.jks
+          printf 'storeFile=kai-keystore.jks\nkeyAlias=%s\nstorePassword=%s\nkeyPassword=%s\n' \
+            "$KEY_ALIAS" "$KEYSTORE_PASSWORD" "$KEY_PASSWORD" > android/key.properties
+          # -P kaiBuild: the fork's own app id (android/app/build.gradle on deep-links)
+          flutter build apk --release -P kaiBuild=1
+          rm -f android/app/kai-keystore.jks android/key.properties
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
+          id="$("$tools/aapt2" dump packagename "$apk")"
+          certs="$("$tools/apksigner" verify --print-certs "$apk")"
+          echo "app id: $id"; echo "$certs"
+          [ "$id" = io.github.aaronbamblett.tsumiru.kai ] || { echo "::error::unexpected app id $id"; exit 1; }
+          grep -qi "SHA-256 digest: $CERT_SHA256" <<<"$certs" \
+            || { echo "::error::the APK is not signed with the fork's key"; exit 1; }
+          cp "$apk" "out/tsumiru-${{ steps.plan.outputs.tag }}-android.apk"
       - name: Publish the release
         if: steps.plan.outputs.skip != 'true'
         env:
@@ -121,6 +160,6 @@ jobs:
           # the build commit (official tag + patches) exists only here: push it as the release tag first
           git tag -f "$tag" HEAD
           git push -f origin "refs/tags/$tag"
-          gh release create "$tag" out/*.AppImage --repo "$GITHUB_REPOSITORY" --verify-tag \
+          gh release create "$tag" out/*.AppImage out/*.apk --repo "$GITHUB_REPOSITORY" --verify-tag \
             --latest --title "Tsumiru ${{ steps.plan.outputs.up_tag }} + reader links" \
-            --notes "Official ${{ steps.plan.outputs.up_tag }} + the reader-link patches from deep-links (tsumiru://manga/<id>/chapter/<id>). Installed by tsumiru-update on Kai's PCs."
+            --notes "Official ${{ steps.plan.outputs.up_tag }} + the reader-link patches from deep-links (tsumiru://manga/<id>/chapter/<id>). The AppImage is installed by tsumiru-update on Kai's PCs; the APK is for the phone (app id io.github.aaronbamblett.tsumiru.kai, signed with the fork's key, so it installs over the previous one)."
