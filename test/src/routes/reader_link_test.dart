@@ -4,6 +4,8 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:tsumiru/src/routes/reader_link.dart';
 import 'package:tsumiru/src/routes/router_config.dart';
@@ -39,6 +41,37 @@ void main() {
       ]) {
         expect(location(link), isNull, reason: link);
       }
+    });
+  });
+
+  group('Android', () {
+    // Other apps open reader links with an ACTION_VIEW intent: the manifest must route tsumiru://manga to the app
+    // (next to the tracker sign-in callback), and Flutter's own deep-link routing stays off (main.dart takes both).
+    final manifest = File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+    final viewFilters = RegExp(r'<intent-filter>(.*?)</intent-filter>', dotAll: true)
+        .allMatches(manifest)
+        .map((m) => m.group(1)!)
+        .where((f) => f.contains('android.intent.action.VIEW'));
+
+    bool handles(String host) => viewFilters.any(
+      (f) =>
+          f.contains('android.intent.category.BROWSABLE') &&
+          f.contains('android.intent.category.DEFAULT') &&
+          f.contains('android:scheme="tsumiru"') &&
+          f.contains('android:host="$host"'),
+    );
+
+    test('opens tsumiru://manga links and keeps tsumiru://tracker-oauth', () {
+      expect(handles('manga'), isTrue);
+      expect(handles('tracker-oauth'), isTrue);
+    });
+
+    test('a link reaches the running app instead of a second copy', () {
+      expect(manifest, contains('android:launchMode="singleTop"'));
+      expect(
+        RegExp(r'flutter_deeplinking_enabled"\s*android:value="false"').hasMatch(manifest),
+        isTrue,
+      );
     });
   });
 }
