@@ -58,6 +58,12 @@ android {
             versionNameSuffix "-dev"
             manifestPlaceholders += [appLabel: "Tsumiru Dev"]
         }
+
+        // Kai's fork build (kai-build workflow: -P kaiBuild=1): its own app id, signed with the fork's key, so it
+        // installs next to an official Tsumiru instead of clashing with it (same id + other key = no install).
+        if (project.hasProperty('kaiBuild')) {
+            applicationIdSuffix ".kai"
+        }
     }
 
    signingConfigs {
